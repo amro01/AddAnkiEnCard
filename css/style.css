@@ -1064,6 +1064,22 @@ h3 {
   margin: 0;
 }
 
+.queue-panel > .panel-head h2 {
+  white-space: nowrap;
+}
+
+.queue-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.queue-head-actions .link-btn {
+  white-space: nowrap;
+}
+
 .queue-list {
   display: flex;
   flex-direction: column;
@@ -1526,6 +1542,26 @@ h3 {
 
 .spell-hint-label {
   color: var(--muted);
+}
+
+.dupe-hint {
+  border-style: solid;
+}
+
+.dupe-hint.is-duplicate {
+  border-color: color-mix(in srgb, var(--error) 35%, var(--border));
+  color: var(--error);
+  background: var(--error-soft);
+}
+
+.dupe-hint.is-duplicate .spell-hint-label {
+  color: var(--error);
+}
+
+.dupe-hint.is-muted {
+  border-color: var(--border);
+  color: var(--muted);
+  background: var(--surface-alt);
 }
 
 .spell-chip {

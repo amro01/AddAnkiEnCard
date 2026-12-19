@@ -82,6 +82,10 @@ const state = {
   spellTimer: null,
   spellCache: new Map(),
   duplicateTimers: new Map(),
+  inputDuplicateTimer: null,
+  inputDuplicateSeq: 0,
+  inputDuplicate: null,
+  removingDupes: false,
   conflictResolve: null,
   batchConflictResolve: null,
   storageWarned: false,
@@ -559,6 +563,165 @@ function scheduleInputSpellHint() {
   state.spellTimer = window.setTimeout(renderInputSpellHint, 160);
 }
 
+function normalizeLookupWord(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function isListLikeInput(value) {
+  return /[\r\n,;，；]/.test(String(value || ""));
+}
+
+function inputWordMatches(word) {
+  return (
+    normalizeLookupWord($("wordInput").value).toLowerCase() ===
+    normalizeLookupWord(word).toLowerCase()
+  );
+}
+
+function renderInputDuplicateHint() {
+  const element = $("inputDupeHint");
+  if (!element) return;
+  const info = state.inputDuplicate;
+  const current = normalizeLookupWord($("wordInput").value);
+  const sameWord =
+    info &&
+    current &&
+    normalizeLookupWord(info.word).toLowerCase() === current.toLowerCase();
+  if (!sameWord || info.status === "pending" || info.status === "checking") {
+    element.hidden = true;
+    element.className = "spell-hint dupe-hint";
+    element.innerHTML = "";
+    return;
+  }
+  if (info.status === "done" && info.matches.length) {
+    const duplicate = info.matches[0];
+    const count = info.matches.length;
+    const deck = state.settings?.anki?.deck || "?";
+    element.className = "spell-hint dupe-hint is-duplicate";
+    element.hidden = false;
+    element.innerHTML =
+      `<span class="spell-hint-label">Anki 中已存在 “${escapeHtml(info.word)}”（牌组 “${escapeHtml(
+        deck,
+      )}” · 笔记 ${escapeHtml(String(duplicate?.noteId ?? "?"))} · 共 ${count} 条）</span>` +
+      '<button type="button" class="spell-chip" data-input-dupe="view">查看原有卡片</button>';
+    return;
+  }
+  if (info.status === "unavailable" || info.status === "error") {
+    element.className = "spell-hint dupe-hint is-muted";
+    element.hidden = false;
+    element.textContent =
+      info.status === "unavailable" ? "Anki 未连接，未即时查重" : "即时查重失败，可稍后重试";
+    return;
+  }
+  element.hidden = true;
+  element.className = "spell-hint dupe-hint";
+  element.innerHTML = "";
+}
+
+function resetInputDuplicateHint() {
+  clearTimeout(state.inputDuplicateTimer);
+  state.inputDuplicateTimer = null;
+  state.inputDuplicateSeq += 1;
+  state.inputDuplicate = null;
+  renderInputDuplicateHint();
+}
+
+async function runInputDuplicateCheck(word, seq) {
+  const stillCurrent = () =>
+    seq === state.inputDuplicateSeq &&
+    inputWordMatches(word) &&
+    !isListLikeInput($("wordInput").value);
+  if (!stillCurrent()) return;
+
+  const configured = duplicateConfig({ requireOnline: false });
+  if (!configured) {
+    if (stillCurrent()) {
+      state.inputDuplicate = null;
+      renderInputDuplicateHint();
+    }
+    return;
+  }
+  const anki = duplicateConfig();
+  if (!anki) {
+    if (stillCurrent()) {
+      state.inputDuplicate = { word, status: "unavailable", matches: [], error: "" };
+      renderInputDuplicateHint();
+    }
+    return;
+  }
+
+  state.inputDuplicate = { word, status: "checking", matches: [], error: "" };
+  renderInputDuplicateHint();
+  try {
+    const client = new AnkiClient({ url: anki.url });
+    const matches = await client.findDuplicateNotes(anki.deck, anki.frontField, word);
+    if (!stillCurrent()) return;
+    state.inputDuplicate = {
+      word,
+      status: "done",
+      matches: Array.isArray(matches) ? matches : [],
+      error: "",
+    };
+    renderInputDuplicateHint();
+  } catch (error) {
+    if (!stillCurrent()) return;
+    state.inputDuplicate = {
+      word,
+      status: "error",
+      matches: [],
+      error: error?.message || "查重失败",
+    };
+    renderInputDuplicateHint();
+  }
+}
+
+function scheduleInputDuplicateCheck(delay = 300) {
+  clearTimeout(state.inputDuplicateTimer);
+  state.inputDuplicateTimer = null;
+  state.inputDuplicateSeq += 1;
+  const seq = state.inputDuplicateSeq;
+  const raw = $("wordInput").value;
+  const word = normalizeLookupWord(raw);
+  if (!word || isListLikeInput(raw)) {
+    state.inputDuplicate = null;
+    renderInputDuplicateHint();
+    return;
+  }
+  state.inputDuplicate = { word, status: "pending", matches: [], error: "" };
+  renderInputDuplicateHint();
+  const run = () => {
+    state.inputDuplicateTimer = null;
+    runInputDuplicateCheck(word, seq).catch((error) =>
+      console.warn("Input duplicate check failed", error),
+    );
+  };
+  if (delay <= 0) {
+    run();
+  } else {
+    state.inputDuplicateTimer = window.setTimeout(run, delay);
+  }
+}
+
+function handleWordInputBlur() {
+  const raw = $("wordInput").value;
+  const word = normalizeLookupWord(raw);
+  if (!word || isListLikeInput(raw)) return;
+  const info = state.inputDuplicate;
+  const sameWord =
+    info && normalizeLookupWord(info.word).toLowerCase() === word.toLowerCase();
+  if (sameWord && (info.status === "checking" || info.status === "done")) return;
+  if (sameWord && info.status === "pending") {
+    clearTimeout(state.inputDuplicateTimer);
+    state.inputDuplicateTimer = null;
+    const seq = state.inputDuplicateSeq;
+    runInputDuplicateCheck(word, seq).catch((error) =>
+      console.warn("Input duplicate check failed", error),
+    );
+    return;
+  }
+  scheduleInputDuplicateCheck(0);
+}
+
 function createItem(word, context = "") {
   const now = Date.now();
   return {
@@ -862,7 +1025,12 @@ function alignFieldsWithModel(fields) {
   }
 }
 
-async function refreshAnki({ silent = false, url = null, noteType = null } = {}) {
+async function refreshAnki({
+  silent = false,
+  url = null,
+  noteType = null,
+  skipQueueChecks = false,
+} = {}) {
   const targetUrl = String(url || state.settings.anki.url || "").trim();
   setAnkiChip("loading", "Anki 连接中");
   try {
@@ -893,9 +1061,12 @@ async function refreshAnki({ silent = false, url = null, noteType = null } = {})
       "Anki 在线",
       `AnkiConnect v${version} · ${state.anki.decks.length} 副牌组 · ${state.anki.models.length} 个笔记类型`,
     );
-    invalidateDuplicateChecks();
-    renderQueue();
-    scheduleDuplicateChecks();
+    if (!skipQueueChecks) {
+      invalidateDuplicateChecks();
+      renderQueue();
+      scheduleDuplicateChecks();
+    }
+    scheduleInputDuplicateCheck(0);
     if (!silent) toast("AnkiConnect 已连接", "success");
     return { ok: true, ...state.anki };
   } catch (error) {
@@ -1057,7 +1228,7 @@ function renderSenseEditor(senses) {
             </div>
             <label class="field field-wide">
               <span class="field-label">英文例句</span>
-              <textarea class="textarea" rows="2" lang="en" spellcheck="true" data-example-field="sentence" placeholder="5–16 个英文单词，体现典型搭配">${escapeHtml(example.sentence || "")}</textarea>
+              <textarea class="textarea" rows="2" lang="en" spellcheck="true" data-example-field="sentence" placeholder="5–14 个英文单词，体现典型搭配">${escapeHtml(example.sentence || "")}</textarea>
             </label>
             <label class="field field-wide">
               <span class="field-label">例句翻译</span>
@@ -1286,6 +1457,12 @@ function updateControls() {
   $("exportTsvBtn").disabled = !state.items.some((item) => hasContent(item.entry));
   $("clearDoneBtn").disabled =
     busy || !state.items.some((item) => item.addedAt && !item.dirty);
+  $("removeAnkiDupesBtn").disabled =
+    state.batchRunning ||
+    state.addingAll ||
+    state.removingDupes ||
+    !state.items.some((item) => !item.noteId && itemHasWord(item));
+  $("removeAnkiDupesBtn").textContent = state.removingDupes ? "查重中…" : "移除 Anki 重复词";
 
   const selected = getSelected();
   const unavailable = !selected || selected.status === "generating" || state.batchRunning || state.addingAll;
@@ -1433,6 +1610,7 @@ async function generateItem(item, { signal } = {}) {
     if (signal?.aborted) {
       throw new DOMException("已取消", "AbortError");
     }
+    const previousHeadword = duplicateTargetWord(item);
     item.entry = result.entry;
     item.word = result.entry.word;
     item.grading = gradeFor(result.entry.word);
@@ -1440,10 +1618,21 @@ async function generateItem(item, { signal } = {}) {
     item.error = "";
     item.notice = "";
     item.noticeKind = "";
-    item.ankiDuplicate = null;
-    item.ankiCheck = "idle";
-    item.ankiCheckedWord = "";
-    item.ankiError = "";
+    const nextHeadword = duplicateTargetWord(item);
+    const normalizeWord = (value) =>
+      String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const headwordChanged =
+      normalizeWord(previousHeadword) !== normalizeWord(nextHeadword);
+    const hasValidCheck =
+      Boolean(item.ankiCheckedWord) &&
+      normalizeWord(item.ankiCheckedWord) === normalizeWord(nextHeadword) &&
+      (item.ankiCheck === "done" || item.ankiCheck === "checking");
+    if (headwordChanged || !hasValidCheck) {
+      item.ankiDuplicate = null;
+      item.ankiCheck = "idle";
+      item.ankiCheckedWord = "";
+      item.ankiError = "";
+    }
     if (item.noteId) item.dirty = true;
     item.updatedAt = Date.now();
     flushQueueSave();
@@ -1512,6 +1701,7 @@ async function handleGenerate() {
   if (result.ok) {
     $("wordInput").value = "";
     $("contextInput").value = "";
+    resetInputDuplicateHint();
     renderInputSpellHint();
     persistDraft();
     toast(`已生成 “${item.entry.word}”`, "success");
@@ -1544,6 +1734,7 @@ function handleManualNew() {
   selectItem(item.id);
   renderAll();
   $("wordInput").value = "";
+  resetInputDuplicateHint();
   renderInputSpellHint();
   persistDraft();
   requestAnimationFrame(() =>
@@ -1826,8 +2017,11 @@ function scheduleItemDuplicateCheck(item, delay = 300) {
   state.duplicateTimers.set(item.id, timer);
 }
 
-async function scheduleDuplicateChecks(items = state.items, { force = false } = {}) {
-  if (!duplicateConfig()) return;
+async function scheduleDuplicateChecks(
+  items = state.items,
+  { force = false, requireOnline = true } = {},
+) {
+  if (!duplicateConfig({ requireOnline })) return;
   const targets = (items || []).filter(
     (item) => item && !item.noteId && itemHasWord(item),
   );
@@ -1837,7 +2031,7 @@ async function scheduleDuplicateChecks(items = state.items, { force = false } = 
     while (cursor < targets.length) {
       const item = targets[cursor];
       cursor += 1;
-      await checkItemDuplicate(item, { force });
+      await checkItemDuplicate(item, { force, requireOnline });
     }
   };
   await Promise.all(
@@ -2435,6 +2629,26 @@ function handleAddBatch() {
   } else toast("这些单词已经都在队列里了", "warning");
 }
 
+function removeItemsFromQueue(ids) {
+  const removeIds = new Set(ids);
+  if (!removeIds.size) return 0;
+  const before = state.items.length;
+  const selectedIndex = state.items.findIndex((item) => item.id === state.selectedId);
+  const selectedRemoved = removeIds.has(state.selectedId);
+  state.items = state.items.filter((item) => !removeIds.has(item.id));
+  if (selectedRemoved) {
+    const nextIndex = Math.max(0, Math.min(selectedIndex, state.items.length - 1));
+    state.selectedId = state.items.length ? state.items[nextIndex].id : null;
+  }
+  for (const id of removeIds) {
+    clearTimeout(state.duplicateTimers.get(id));
+    state.duplicateTimers.delete(id);
+  }
+  flushQueueSave();
+  renderAll();
+  return before - state.items.length;
+}
+
 function handleDelete() {
   const item = getSelected();
   if (!item) return;
@@ -2445,13 +2659,8 @@ function handleDelete() {
   const word = item.entry?.word || item.word || "未命名";
   const noteHint = item.noteId ? "\n\n已写入 Anki 的笔记不会被删除。" : "";
   if (!window.confirm(`从队列中移除 “${word}”？${noteHint}`)) return;
-  const index = state.items.findIndex((candidate) => candidate.id === item.id);
-  state.items = state.items.filter((candidate) => candidate.id !== item.id);
-  const next = state.items[Math.min(index, state.items.length - 1)] || null;
-  state.selectedId = next?.id || null;
-  flushQueueSave();
-  renderAll();
-  toast("已从队列移除");
+  const removed = removeItemsFromQueue([item.id]);
+  if (removed) toast("已从队列移除");
 }
 
 function handleClearDone() {
@@ -2465,14 +2674,85 @@ function handleClearDone() {
     return;
   }
   if (!window.confirm(`清除 ${removable.length} 张已入库卡片？\n\nAnki 中的笔记不会被删除。`)) return;
-  const ids = new Set(removable.map((item) => item.id));
-  state.items = state.items.filter((item) => !ids.has(item.id));
-  if (state.selectedId && ids.has(state.selectedId)) {
-    state.selectedId = state.items[0]?.id || null;
+  const removed = removeItemsFromQueue(removable.map((item) => item.id));
+  toast(`已清除 ${removed} 张队列记录`);
+}
+
+async function handleRemoveAnkiDuplicates() {
+  if (state.removingDupes) return;
+  if (state.batchRunning || state.addingAll) {
+    toast("任务进行中，请先停止。", "warning");
+    return;
   }
-  flushQueueSave();
-  renderAll();
-  toast(`已清除 ${removable.length} 张队列记录`);
+  if (!duplicateConfig({ requireOnline: false })) {
+    toast("请先在设置中配置 AnkiConnect 地址、牌组与正面字段。", "warning", 6000);
+    openSettings();
+    return;
+  }
+  state.removingDupes = true;
+  updateControls();
+  try {
+    if (!state.anki.online) {
+      const result = await refreshAnki({ silent: true, skipQueueChecks: true });
+      if (!result.ok) {
+        toast(`无法连接 AnkiConnect：${result.error || "连接失败"}`, "error", 8000);
+        return;
+      }
+    }
+    const candidates = state.items.filter((item) => !item.noteId && itemHasWord(item));
+    if (!candidates.length) {
+      toast("队列中没有可查重的单词", "warning");
+      return;
+    }
+    await scheduleDuplicateChecks(candidates, { force: true, requireOnline: false });
+    const current = state.items.filter((item) => !item.noteId && itemHasWord(item));
+    const failed = current.filter((item) => item.ankiCheck === "error");
+    const duplicates = current.filter(
+      (item) => item.ankiCheck === "done" && item.ankiDuplicate,
+    );
+    const generatingDupes = duplicates.filter((item) => item.status === "generating");
+    const removable = duplicates.filter((item) => item.status !== "generating");
+    if (!removable.length) {
+      const notes = [];
+      if (generatingDupes.length) notes.push(`${generatingDupes.length} 个正在生成，已跳过`);
+      if (failed.length) notes.push(`${failed.length} 个查重失败，未参与移除`);
+      toast(
+        `队列中没有可移除的 Anki 重复词${notes.length ? `；${notes.join("，")}` : ""}`,
+        generatingDupes.length || failed.length ? "warning" : "success",
+        6000,
+      );
+      return;
+    }
+    const generated = removable.filter((item) => hasContent(item.entry));
+    const ungenerated = removable.filter((item) => !hasContent(item.entry));
+    const lines = [
+      `将移除 ${removable.length} 个 Anki 中已存在的队列词条：`,
+      `- 未生成 ${ungenerated.length} 个`,
+      `- 已生成 ${generated.length} 个（已生成的卡片内容会从队列移除）`,
+    ];
+    if (generatingDupes.length) {
+      lines.push(`- 跳过正在生成 ${generatingDupes.length} 个`);
+    }
+    if (failed.length) {
+      lines.push(`有 ${failed.length} 个词查重失败，未参与移除`);
+    }
+    lines.push("", "Anki 中已有的笔记不会被删除。是否继续？");
+    if (!window.confirm(lines.join("\n"))) return;
+    const removeIds = state.items
+      .filter(
+        (item) =>
+          !item.noteId &&
+          item.ankiCheck === "done" &&
+          item.ankiDuplicate &&
+          item.status !== "generating",
+      )
+      .map((item) => item.id);
+    const removed = removeItemsFromQueue(removeIds);
+    toast(`已从队列移除 ${removed} 个 Anki 重复词`, "success", 6000);
+  } finally {
+    state.removingDupes = false;
+    updateControls();
+  }
 }
 
 function handleClearData() {
@@ -2487,6 +2767,7 @@ function handleClearData() {
   $("batchInput").value = "";
   $("wordInput").value = "";
   $("contextInput").value = "";
+  resetInputDuplicateHint();
   try {
     localStorage.removeItem(STORAGE_KEYS.queue);
     localStorage.removeItem(STORAGE_KEYS.ui);
@@ -2524,6 +2805,7 @@ function bindEvents() {
   $("addAllBtn").addEventListener("click", () => run(handleAddAll()));
   $("exportTsvBtn").addEventListener("click", handleExportTsv);
   $("clearDoneBtn").addEventListener("click", handleClearDone);
+  $("removeAnkiDupesBtn").addEventListener("click", () => run(handleRemoveAnkiDuplicates()));
   $("addBatchBtn").addEventListener("click", handleAddBatch);
   $("generateAllBtn").addEventListener("click", () => run(handleGenerateAll()));
   $("stopBatchBtn").addEventListener("click", stopAllGeneration);
@@ -2582,8 +2864,16 @@ function bindEvents() {
     if (!button) return;
     $("wordInput").value = button.dataset.inputSpell;
     renderInputSpellHint();
+    scheduleInputDuplicateCheck(0);
     scheduleDraftSave();
     $("wordInput").focus();
+  });
+  $("inputDupeHint").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-input-dupe]");
+    if (!button) return;
+    const info = state.inputDuplicate;
+    if (!info?.matches?.length) return;
+    showDuplicateDetail({ word: info.word, entry: null, ankiDuplicate: info.matches[0] });
   });
   $("llmSpellHint").addEventListener("click", (event) => {
     const button = event.target.closest("[data-llm-suggestion]");
@@ -2599,7 +2889,9 @@ function bindEvents() {
   $("wordInput").addEventListener("input", () => {
     scheduleDraftSave();
     scheduleInputSpellHint();
+    scheduleInputDuplicateCheck();
   });
+  $("wordInput").addEventListener("blur", handleWordInputBlur);
   $("contextInput").addEventListener("input", scheduleDraftSave);
   $("batchInput").addEventListener("input", () => {
     updateBatchCount();
@@ -2695,6 +2987,7 @@ function init() {
   updateBatchCount();
   renderAll();
   renderInputSpellHint();
+  scheduleInputDuplicateCheck(0);
   updateGenerateHint();
   markSaveState(false);
 

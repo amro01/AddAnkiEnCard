@@ -57,6 +57,7 @@
               />
             </label>
             <div class="spell-hint" id="spellHint" hidden></div>
+            <div class="spell-hint dupe-hint" id="inputDupeHint" hidden></div>
             <label class="field">
               <span class="field-label">义项 / 语境 <em>可选</em></span>
               <input
@@ -216,7 +217,17 @@
           <section class="panel queue-panel">
             <div class="panel-head">
               <h2>卡片队列 <span class="count-pill" id="queueCount">0</span></h2>
-              <button class="link-btn" id="clearDoneBtn" type="button">清除已入库</button>
+              <div class="queue-head-actions">
+                <button
+                  class="link-btn"
+                  id="removeAnkiDupesBtn"
+                  type="button"
+                  title="检查并移除队列中 Anki 当前牌组已存在的单词；不会删除 Anki 中的笔记"
+                >
+                  移除 Anki 重复词
+                </button>
+                <button class="link-btn" id="clearDoneBtn" type="button">清除已入库</button>
+              </div>
             </div>
             <div class="queue-list" id="queueList">
               <div class="queue-empty">队列还是空的。</div>
