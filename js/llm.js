@@ -30,8 +30,9 @@ function modelsEndpoint(baseUrl) {
 
 const SYSTEM_PROMPT = [
   "你是英语词汇教学与 Anki 卡片设计专家，面向中国英语学习者。",
-  "你的任务是覆盖单词现代英语中最常用的全部主要义项，并为每个义项写极简、能体现典型搭配或句法特征的“特征例句”。",
-  "例句必须自然、具体、可记忆，避免“I like ...”“This is a ...”这类空泛模板。",
+  "你的任务是选取单词现代英语中最常用的主要义项（通常 2–3 个，最多 4 个；单一核心义的词可只列 1 个），为每个义项写简短、能体现典型搭配或句法特征且语境能锁定该义项的“特征例句”。",
+  "只保留高频、有教学价值的义项，不列生僻、过时、专业或地区变体义项。",
+  "例句必须自然、地道、具体、可记忆，避免“I like ...”“This is a ...”这类空泛模板；除目标词外尽量使用常见基础词汇。",
   "如果目标单词有明显拼写错误，请在 didYouMean 中给出最可能的正确拼写；正常拼写必须返回空字符串。",
   "只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏、解释或任何额外文字。",
 ].join("\n");
@@ -56,24 +57,27 @@ ${avoidLine}
   "senses": [
     {
       "pos": "词性缩写，如 n. / v. / adj. / adv. / phr.",
-      "meaning": "该义项的精炼中文释义，不超过 30 个汉字",
+      "meaning": "该义项的精炼中文释义，不超过 25 个汉字",
       "examples": [
         {
-          "sentence": "特征例句：5–16 个英文单词",
-          "translation": "例句的自然中文翻译"
+          "sentence": "特征例句：5–14 个英文单词，用词简单但语境能明确体现当前义项",
+          "translation": "例句的简洁自然中文翻译（不超过 35 个汉字），不要扩写解释"
         }
       ]
     }
   ],
-  "collocation": "1–3 个高频搭配，用 ' / ' 分隔，例如 make a decision / reach a decision",
-  "usage": "一句中文用法提示：点明该词与近义词的区别、常见搭配或中国学习者易错点"
+  "collocation": "1–2 个高频搭配，用 ' / ' 分隔，例如 make a decision / reach a decision",
+  "usage": "一句简洁中文用法提示（不超过 40 个汉字）：点明该词与近义词的区别、常见搭配或中国学习者易错点"
 }
 
 多义项与例句要求：
-1. senses 必须覆盖该词现代英语中常用的全部主要义项（通常 2–4 个；确实只有单一核心义的词可以 1 个），按使用频率从高到低排列。
-2. 每个义项写 2–3 个极简特征例句；全卡至少 3 个例句。例句要短、具体、可记忆，只呈现一个清晰语境，体现高频搭配、介词搭配、句型或语域特征。
-3. 每个句子都必须包含目标单词原形（优先）或其正确的屈折形式；句子要完整、地道、语法正确，并以句号、问号或感叹号结尾。
-4. 不要用目标词造定义句或空泛模板句；不要使用中文标点写英文例句。
+1. senses 只列现代英语中高频、有教学价值的主要义项，按使用频率从高到低排列；通常 2–3 个，最多 4 个；单一核心义的词可只列 1 个。不列生僻、过时、专业或地区变体义项，也不要把同一义项拆成多条重复释义。
+2. 每个义项写 2 个特征例句（单一义项可写 2–3 个）；多义项时通常 4–6 个例句，最多 8 个。避免同一场景或句式重复。
+3. 例句必须同时满足：
+   - 长度 5–14 个英文单词，以简单句或最多一个短从句为主；除目标词外优先使用常见基础词汇，避免冷僻词、专有名词、专业术语和复杂嵌套。
+   - 语境能直接锁定当前义项：句中的宾语、搭配、主语或场景应指向该义项，不能写成“包含目标词但看不出具体含义”的空句（例如 letter 表“信”时应有 mail/from/to 等线索，而不是 “I saw a letter.”；theatre 表“戏院”时应有 play/seat/stage 等线索，而不是 “She likes the theatre.”）。
+   - 必须包含目标单词原形（优先）或其正确屈折形式；句子完整、自然、地道、语法正确，以句号、问号或感叹号结尾；不要使用中文标点写英文例句。
+4. 不要用目标词造定义句或空泛模板句；不要为了凑简单而写生硬的中式英语。
 5. 只输出 JSON，不要输出其他内容。`;
 
   return [
@@ -349,13 +353,127 @@ async function chatCompletion({ config, messages, signal, maxTokens }) {
   }
   linked.cleanup();
 
-  let content = data?.choices?.[0]?.message?.content;
-  if (Array.isArray(content)) {
-    content = content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("");
+  const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
+  const message = choice?.message && typeof choice.message === "object" ? choice.message : null;
+  const finishReason = choice?.finish_reason ?? null;
+  const rawContent = message?.content;
+  const contentType =
+    rawContent === null ? "null" : Array.isArray(rawContent) ? "array" : typeof rawContent;
+  let content = "";
+  let contentLength = 0;
+  let refusal = typeof message?.refusal === "string" ? message.refusal.trim() : "";
+
+  if (typeof rawContent === "string") {
+    content = rawContent;
+    contentLength = rawContent.length;
+  } else if (Array.isArray(rawContent)) {
+    const textParts = [];
+    for (const part of rawContent) {
+      if (typeof part === "string") {
+        textParts.push(part);
+      } else if (part && typeof part === "object") {
+        if (part.type === "refusal") {
+          const partRefusal = typeof part.refusal === "string" ? part.refusal.trim() : "";
+          if (partRefusal && !refusal) refusal = partRefusal;
+        } else if (typeof part.text === "string") {
+          textParts.push(part.text);
+        }
+      }
+    }
+    content = textParts.join("");
+    contentLength = content.length;
   }
-  if (!content) {
-    const detail = data?.error?.message || data?.message || "choices[0].message.content 为空";
-    throw new Error(`LLM 返回异常：${detail}`);
+
+  const hasUsableContent =
+    (typeof rawContent === "string" || Array.isArray(rawContent)) && content.trim().length > 0;
+  if (!hasUsableContent) {
+    const errorInfo = data?.error && typeof data.error === "object" ? data.error : null;
+    const completionTokens = data?.usage?.completion_tokens ?? null;
+    const reasoningTokens =
+      data?.usage?.completion_tokens_details?.reasoning_tokens ??
+      data?.usage?.reasoning_tokens ??
+      null;
+    const totalTokens = data?.usage?.total_tokens ?? null;
+    const reasoningContentLength =
+      typeof message?.reasoning_content === "string" ? message.reasoning_content.length : 0;
+    const reasoningLength =
+      typeof message?.reasoning === "string" ? message.reasoning.length : 0;
+    const hasReasoning =
+      typeof message?.reasoning_content === "string" ||
+      typeof message?.reasoning === "string" ||
+      (reasoningTokens !== null && Number(reasoningTokens) > 0);
+    const messageKeys = message ? Object.keys(message) : [];
+    const diagnostics = {
+      httpStatus: response.status,
+      model: data?.model || body.model || null,
+      finishReason,
+      maxTokens: body.max_tokens,
+      completionTokens,
+      reasoningTokens,
+      totalTokens,
+      messageKeys,
+      contentType,
+      contentLength,
+      reasoningContentLength,
+      reasoningLength,
+      refusal: refusal || null,
+      error: errorInfo
+        ? {
+            code: errorInfo.code ?? null,
+            type: errorInfo.type ?? null,
+            message: errorInfo.message ?? null,
+          }
+        : null,
+    };
+
+    let detail;
+    if (errorInfo?.message || data?.message) {
+      detail = errorInfo?.message || data?.message;
+    } else if (refusal) {
+      detail = `模型拒绝回答：${refusal}`;
+    } else if (!choice) {
+      detail = "choices 为空或缺少 choices[0]";
+    } else if (!message) {
+      detail = "choices[0].message 缺失";
+    } else if (
+      rawContent !== null &&
+      rawContent !== undefined &&
+      typeof rawContent !== "string" &&
+      !Array.isArray(rawContent)
+    ) {
+      detail = `choices[0].message.content 类型异常（${contentType}）`;
+    } else {
+      detail = "choices[0].message.content 为空";
+    }
+
+    const errorSummary = errorInfo
+      ? [errorInfo.code, errorInfo.type, errorInfo.message].filter(Boolean).join(" / ") || "有"
+      : "无";
+    const summary = [
+      `HTTP ${response.status}`,
+      `model=${diagnostics.model ?? "未知"}`,
+      `finish_reason=${finishReason ?? "未知"}`,
+      `max_tokens=${body.max_tokens}`,
+      `completion_tokens=${completionTokens ?? "未知"}`,
+      `reasoning_tokens=${reasoningTokens ?? "未知"}`,
+      `total_tokens=${totalTokens ?? "未知"}`,
+      `message keys=[${messageKeys.join(", ")}]`,
+      `content=${contentType}(${contentLength})`,
+      `reasoning_content=${reasoningContentLength}`,
+      `reasoning=${reasoningLength}`,
+      `refusal=${refusal || "无"}`,
+      `error=${errorSummary}`,
+    ].join("，");
+    const lengthHint =
+      finishReason === "length" && hasReasoning
+        ? "输出额度可能被思考过程耗尽，请提高 max_tokens 或关闭/降低思考模式"
+        : "";
+    const error = new Error(
+      `LLM 返回异常：${detail}\n诊断：${summary}${lengthHint ? `\n${lengthHint}` : ""}`,
+    );
+    error.diagnostics = diagnostics;
+    console.error("LLM 返回异常诊断", diagnostics);
+    throw error;
   }
 
   return {
