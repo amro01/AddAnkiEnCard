@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Anki 词卡工坊 · 分级与特征例句</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b5442c'/%3E%3Ctext x='32' y='44' font-family='Georgia,serif' font-size='38' font-weight='700' text-anchor='middle' fill='%23fff8ef'%3EA%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="css/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">A</div>
+          <div class="brand-copy">
+            <h1>Anki 词卡工坊</h1>
+            <p>分级 · 特征例句 · 一键入库</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="status-chip" id="wordlistStatus" title="本地词表加载状态">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="wordlistStatusText">词表加载中</span>
+          </div>
+          <div class="status-chip" id="ankiStatus" title="AnkiConnect 连接状态">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="ankiStatusText">Anki 未连接</span>
+          </div>
+          <button class="btn btn-quiet" id="helpBtn" type="button">帮助</button>
+          <button class="btn btn-quiet" id="settingsBtn" type="button">设置</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <aside class="column column-left">
+          <section class="panel input-panel">
+            <div class="panel-head">
+              <h2>录入单词</h2>
+              <span class="kbd-hint">Ctrl + ↵</span>
+            </div>
+            <label class="field">
+              <span class="field-label">单词</span>
+              <input
+                id="wordInput"
+                class="input input-word"
+                type="text"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="true"
+                lang="en"
+                placeholder="serendipity"
+              />
+            </label>
+            <div class="spell-hint" id="spellHint" hidden></div>
+            <label class="field">
+              <span class="field-label">义项 / 语境 <em>可选</em></span>
+              <input
+                id="contextInput"
+                class="input"
+                type="text"
+                autocomplete="off"
+                placeholder="如：经济义、正式语域、动词用法"
+              />
+            </label>
+            <div class="action-row">
+              <button class="btn btn-primary" id="generateBtn" type="button">生成卡片</button>
+              <button class="btn" id="manualBtn" type="button">手动新建</button>
+            </div>
+            <p class="micro-copy" id="generateHint">
+              需要一个 OpenAI 兼容接口；也可以先手动新建，再补全字段。
+            </p>
+          </section>
+
+          <section class="panel batch-panel">
+            <div class="panel-head">
+              <h2>批量加入</h2>
+              <span class="count-pill" id="batchCount">0</span>
+            </div>
+            <textarea
+              id="batchInput"
+              class="textarea"
+              rows="5"
+              spellcheck="true"
+              lang="en"
+              placeholder="每行一个单词，例如：&#10;resilient&#10;meticulous&#10;serendipity"
+            ></textarea>
+            <div class="action-row action-row-wrap">
+              <button class="btn" id="addBatchBtn" type="button">加入队列</button>
+              <button class="btn btn-primary" id="generateAllBtn" type="button">生成全部</button>
+              <button class="btn btn-danger" id="stopBatchBtn" type="button" hidden>停止</button>
+            </div>
+            <p class="micro-copy">批量生成按顺序执行；中途失败不会阻塞后续单词。</p>
+          </section>
+
+          <section class="panel stats-panel">
+            <div class="stat">
+              <span class="stat-value" id="statTotal">0</span>
+              <span class="stat-label">队列</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="statGraded">0</span>
+              <span class="stat-label">已生成</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="statAdded">0</span>
+              <span class="stat-label">已入库</span>
+            </div>
+          </section>
+
+          <section class="panel tips-panel">
+            <h2>分级提示</h2>
+            <ul class="legend">
+              <li><span class="tag-chip tag-zk">zk16k</span> 1600 词：顶部红字，必须四会</li>
+              <li><span class="tag-chip tag-core">lm3k_core</span> Longman 高频：顶部灰字</li>
+              <li><span class="tag-chip tag-gk">gk35k</span> 3500 词：只打标签，不加提示</li>
+            </ul>
+            <p class="micro-copy">
+              红字与灰字可同时出现，顺序固定为灰字在上、红字在下，最后才是卡片正文。
+            </p>
+          </section>
+        </aside>
+
+        <section class="column column-main">
+          <div class="empty-state" id="emptyState">
+            <div class="empty-mark" aria-hidden="true">
+              <span>词</span>
+            </div>
+            <h2>从一张好卡片开始</h2>
+            <p>
+              输入一个单词，生成带分级提示与特征例句的卡片。左侧批量粘贴词表，即可排队生成。
+            </p>
+            <ol class="empty-steps">
+              <li><b>配置接口</b><span>在设置里填写 Base URL、API Key 与模型。</span></li>
+              <li><b>生成或手填</b><span>AI 生成释义、例句、搭配与用法提示。</span></li>
+              <li><b>预览与入库</b><span>确认红/灰提示后通过 AnkiConnect 写入，或导出 TSV。</span></li>
+            </ol>
+            <div class="empty-actions">
+              <button class="btn btn-primary" id="emptySettingsBtn" type="button">打开设置</button>
+              <button class="btn" id="emptyManualBtn" type="button">先手动建一张</button>
+            </div>
+          </div>
+
+          <div class="workspace" id="cardWorkspace" hidden>
+            <div class="workspace-head">
+              <div class="workspace-title">
+                <h2 id="previewTitle">卡片预览</h2>
+                <span class="status-pill" id="previewMeta">待生成</span>
+              </div>
+              <div class="action-row action-row-wrap">
+                <button class="btn btn-small" id="regenerateBtn" type="button">重新生成</button>
+                <button class="btn btn-small" id="checkDuplicateBtn" type="button">检查 Anki 重复</button>
+                <button class="btn btn-small" id="copyFrontBtn" type="button">复制正面</button>
+                <button class="btn btn-small" id="copyBackBtn" type="button">复制背面</button>
+                <button class="btn btn-small btn-danger-quiet" id="deleteBtn" type="button">删除</button>
+              </div>
+            </div>
+
+            <div class="workspace-alert" id="llmSpellHint" hidden></div>
+            <div class="grade-bar" id="gradeBar"></div>
+            <p class="quality-hint" id="qualityHint" hidden></p>
+
+            <div class="preview-grid">
+              <article class="card-preview">
+                <div class="card-label">FRONT</div>
+                <div class="card-surface" id="frontPreview"></div>
+              </article>
+              <article class="card-preview">
+                <div class="card-label">BACK</div>
+                <div class="card-surface" id="backPreview"></div>
+              </article>
+            </div>
+
+            <section class="panel editor-panel">
+              <div class="panel-head">
+                <h2>字段编辑</h2>
+                <span class="save-state" id="saveState">已保存</span>
+              </div>
+              <div class="editor-grid">
+                <label class="field">
+                  <span class="field-label">单词</span>
+                  <input id="eWord" class="input" type="text" spellcheck="true" lang="en" />
+                </label>
+                <label class="field">
+                  <span class="field-label">音标</span>
+                  <input id="ePhonetic" class="input" type="text" placeholder="/.../" />
+                </label>
+                <label class="field">
+                  <span class="field-label">高频搭配</span>
+                  <input id="eCollocation" class="input" type="text" placeholder="make a decision / reach a decision" />
+                </label>
+                <label class="field">
+                  <span class="field-label">用法提示</span>
+                  <input id="eUsage" class="input" type="text" />
+                </label>
+              </div>
+              <div class="senses-editor" id="sensesEditor"></div>
+              <div class="add-sense-row">
+                <button class="btn btn-small" id="addSenseBtn" type="button">添加义项</button>
+                <span class="micro-copy">每个义项建议 2–3 个极简特征例句；所有例句都会写入 Anki 背面。</span>
+              </div>
+            </section>
+
+            <div class="workspace-footer">
+              <span class="send-state" id="sendState"></span>
+              <button class="btn btn-primary" id="addToAnkiBtn" type="button">添加到 Anki</button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="column column-queue">
+          <section class="panel queue-panel">
+            <div class="panel-head">
+              <h2>卡片队列 <span class="count-pill" id="queueCount">0</span></h2>
+              <button class="link-btn" id="clearDoneBtn" type="button">清除已入库</button>
+            </div>
+            <div class="queue-list" id="queueList">
+              <div class="queue-empty">队列还是空的。</div>
+            </div>
+            <div class="queue-footer">
+              <button class="btn btn-small" id="exportTsvBtn" type="button">导出 TSV</button>
+              <button class="btn btn-small btn-primary" id="addAllBtn" type="button">全部入库</button>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <dialog class="modal" id="settingsDialog">
+      <form id="settingsForm" class="modal-form">
+        <div class="modal-head">
+          <div>
+            <h2>设置</h2>
+            <p>接口与牌组配置只保存在本机浏览器中。</p>
+          </div>
+          <button class="icon-btn" id="settingsCloseBtn" type="button" aria-label="关闭">×</button>
+        </div>
+
+        <div class="modal-body">
+          <section class="settings-section">
+            <h3>LLM 接口</h3>
+            <div class="settings-grid">
+              <label class="field field-wide">
+                <span class="field-label">Base URL</span>
+                <input id="setBaseUrl" class="input" type="text" placeholder="https://api.openai.com/v1" />
+              </label>
+              <label class="field field-wide">
+                <span class="field-label">API Key</span>
+                <div class="input-with-action">
+                  <input id="setApiKey" class="input" type="password" autocomplete="off" placeholder="sk-..." />
+                  <button class="btn btn-small" id="toggleKeyBtn" type="button">显示</button>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">模型</span>
+                <input id="setModel" class="input" type="text" placeholder="gpt-4o-mini" />
+              </label>
+              <label class="field">
+                <span class="field-label">Temperature</span>
+                <div class="range-row">
+                  <input id="setTemperature" class="range" type="range" min="0" max="1.5" step="0.1" />
+                  <output id="tempValue">0.7</output>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">最大输出 tokens</span>
+                <input id="setMaxTokens" class="input" type="number" min="200" max="4000" step="50" />
+              </label>
+              <label class="field">
+                <span class="field-label">超时（秒）</span>
+                <input id="setTimeoutSec" class="input" type="number" min="10" max="300" step="5" />
+              </label>
+              <label class="check field-wide">
+                <input id="setRememberKey" type="checkbox" />
+                <span>记住 API Key（保存在本机 localStorage；公共电脑请勿勾选）</span>
+              </label>
+            </div>
+            <div class="test-row">
+              <button class="btn btn-small" id="testLlmBtn" type="button">测试接口</button>
+              <span class="test-result" id="llmTestResult"></span>
+            </div>
+            <p class="micro-copy">
+              Base URL 填到版本路径即可，例如 <code>https://api.openai.com/v1</code>；程序会自动追加
+              <code>/chat/completions</code>。
+            </p>
+          </section>
+
+          <section class="settings-section">
+            <h3>Anki 与字段映射</h3>
+            <div class="settings-grid">
+              <label class="field field-wide">
+                <span class="field-label">AnkiConnect 地址</span>
+                <input id="setAnkiUrl" class="input" type="text" placeholder="http://127.0.0.1:8765" />
+              </label>
+              <label class="field">
+                <span class="field-label">牌组</span>
+                <input id="setDeck" class="input" type="text" list="deckOptions" placeholder="Default" />
+                <datalist id="deckOptions"></datalist>
+              </label>
+              <label class="field">
+                <span class="field-label">笔记类型</span>
+                <input id="setNoteType" class="input" type="text" list="modelOptions" placeholder="Basic" />
+                <datalist id="modelOptions"></datalist>
+              </label>
+              <label class="field">
+                <span class="field-label">正面字段</span>
+                <input id="setFrontField" class="input" type="text" list="fieldOptions" placeholder="Front" />
+              </label>
+              <label class="field">
+                <span class="field-label">背面字段</span>
+                <input id="setBackField" class="input" type="text" list="fieldOptions" placeholder="Back" />
+                <datalist id="fieldOptions"></datalist>
+              </label>
+              <label class="field field-wide">
+                <span class="field-label">附加标签 <em>空格或逗号分隔</em></span>
+                <input id="setExtraTags" class="input" type="text" placeholder="我的词库 考研" />
+              </label>
+              <label class="check">
+                <input id="setAddGradingTags" type="checkbox" />
+                <span>写入分级标签</span>
+              </label>
+              <label class="check">
+                <input id="setAllowDuplicate" type="checkbox" />
+                <span>允许重复笔记</span>
+              </label>
+            </div>
+            <div class="test-row">
+              <button class="btn btn-small" id="refreshAnkiBtn" type="button">刷新牌组 / 字段</button>
+              <button class="btn btn-small" id="testAnkiBtn" type="button">测试连接</button>
+              <span class="test-result" id="ankiTestResult"></span>
+            </div>
+            <p class="micro-copy">
+              AnkiConnect 默认只允许部分来源；若连接失败，请把
+              <code>http://localhost:18888</code> 加入 <code>webCorsOriginList</code>。详见“帮助”。
+            </p>
+          </section>
+
+          <section class="settings-section">
+            <h3>分级规则</h3>
+            <p class="field-label">Longman Core 目标频级（可多选）</p>
+            <div class="level-options">
+              <label class="check"><input class="target-checkbox" type="checkbox" value="S1" /><span>S1</span></label>
+              <label class="check"><input class="target-checkbox" type="checkbox" value="S2" /><span>S2</span></label>
+              <label class="check"><input class="target-checkbox" type="checkbox" value="S3" /><span>S3</span></label>
+              <label class="check"><input class="target-checkbox" type="checkbox" value="W1" /><span>W1</span></label>
+              <label class="check"><input class="target-checkbox" type="checkbox" value="W2" /><span>W2</span></label>
+              <label class="check"><input class="target-checkbox" type="checkbox" value="W3" /><span>W3</span></label>
+            </div>
+            <label class="check">
+              <input id="setInsertHints" type="checkbox" />
+              <span>把灰字 / 红字提示写入背面顶部</span>
+            </label>
+            <p class="micro-copy" id="wordlistDetail">词表尚未加载。</p>
+          </section>
+
+          <section class="settings-section danger-section">
+            <h3>本地数据</h3>
+            <div class="test-row">
+              <button class="btn btn-small btn-danger-quiet" id="clearDataBtn" type="button">
+                清空队列与本地缓存
+              </button>
+              <span class="micro-copy">设置会保留。</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="modal-actions">
+          <span class="test-result" id="settingsSaved"></span>
+          <div class="action-row">
+            <button class="btn" id="settingsCancelBtn" type="button">取消</button>
+            <button class="btn btn-primary" id="saveSettingsBtn" type="submit">保存设置</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="modal modal-wide" id="helpDialog">
+      <div class="modal-form">
+        <div class="modal-head">
+          <div>
+            <h2>使用说明</h2>
+            <p>本地运行、离线分级；只有生成例句时会访问你配置的 LLM 接口。</p>
+          </div>
+          <button class="icon-btn" id="helpCloseBtn" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body help-body">
+          <section>
+            <h3>1. 启动</h3>
+            <p>
+              在 Windows 中双击 <code>start.bat</code>，保持命令行窗口打开。浏览器会打开
+              <code>http://localhost:18888/</code>。不能直接双击 <code>index.html</code>，否则
+              <code>fetch</code> 无法加载本地词表。
+            </p>
+          </section>
+          <section>
+            <h3>2. 配置 LLM</h3>
+            <p>
+              填入任意 OpenAI Chat Completions 兼容接口的 Base URL、API Key 与模型名。接口必须允许浏览器跨域请求；
+              若服务商不返回 CORS 头，浏览器会提示 <code>Failed to fetch</code>，需换用支持 CORS 的服务或自建代理。
+              API Key 默认只保存在当前标签页的 sessionStorage。
+            </p>
+          </section>
+          <section>
+            <h3>3. 连接 Anki</h3>
+            <p>
+              在 Anki 中安装 AnkiConnect 插件（代码 <code>2055492159</code>），重启 Anki。打开 Anki 的
+              “工具 → 插件 → AnkiConnect → 配置”，把本页来源加入白名单：
+            </p>
+            <pre><code>{
+  "webCorsOriginList": [
+    "http://localhost",
+    "http://localhost:18888"
+  ]
+}</code></pre>
+            <p>
+              保存后重启 Anki。默认地址是 <code>http://127.0.0.1:8765</code>；如果浏览器显示
+              “无法连接 AnkiConnect”，先点设置里的“测试连接”确认。
+            </p>
+          </section>
+          <section>
+            <h3>4. 分级逻辑</h3>
+            <ul class="help-list">
+              <li><b>zk16k</b>：命中 1600 词，背面顶部红字“中小学1600词（必须掌握听说读写）”。</li>
+              <li><b>lm3k_core</b>：命中 Longman 目标频级（默认 S1 / W1），背面顶部灰字“Longman Core (S1, W1)”。</li>
+              <li><b>gk35k</b>：命中 3500 词，只写标签，不加视觉提示。</li>
+            </ul>
+            <p>
+              匹配前会做保守词形还原：不规则动词/复数、be 动词变体、常见缩写、规则复数/过去式/现在分词。
+              原形命中优先，短语和连字符词只做精确匹配。红字与灰字顺序固定为灰字在上、红字在下。
+            </p>
+          </section>
+          <section>
+            <h3>5. 拼写、多义项与查重</h3>
+            <p>
+              单词与例句输入框启用英文拼写检查。三份词表会合并成本地拼写词典，输入未命中时在输入区或队列卡片给出编辑距离 1–2 的候选词，点击即可替换并重算分级；词表外单词只提示、不阻止。LLM 返回
+              <code>didYouMean</code> 时，卡片顶部会显示可点击的替换建议。
+            </p>
+            <p>
+              字段编辑区按“义项”组织：每个义项有词性、释义和多个例句，可添加/移除。背面按义项顺序展示全部例句。旧版扁平 localStorage 卡片会自动迁移。
+            </p>
+            <p>
+              AnkiConnect 在线时，加入队列会自动查重；队列卡片显示“Anki 中已存在”，点击徽标可查看原有正面与标签。入库时可按单张或批量选择覆盖更新、跳过或仍新建；覆盖会保留 Anki 中已有的自定义标签。
+            </p>
+          </section>
+          <section>
+            <h3>6. 导出与备份</h3>
+            <p>
+              “导出 TSV”生成带 <code>#separator:tab</code> / <code>#html:true</code> /
+              <code>#tags column:3</code> 头的三列表格，可直接在 Anki 中导入。队列保存在本机
+              localStorage，刷新页面不会丢失。
+            </p>
+          </section>
+          <section>
+            <h3>词表来源</h3>
+            <p class="micro-copy">
+              分级逻辑与三份词表迁移自
+              <a href="https://github.com/amro01/anki-vocab-grader" target="_blank" rel="noreferrer">amro01/anki-vocab-grader</a>；
+              词表版权归原权利人，仅供个人学习研究。
+            </p>
+          </section>
+        </div>
+        <div class="modal-actions">
+          <div></div>
+          <button class="btn btn-primary" id="helpDoneBtn" type="button">知道了</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal" id="conflictDialog">
+      <div class="modal-form">
+        <div class="modal-head">
+          <div>
+            <h2>Anki 中已存在</h2>
+            <p id="conflictMessage"></p>
+          </div>
+          <button class="icon-btn" id="conflictCloseBtn" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="dupe-summary" id="conflictSummary"></div>
+          <p class="micro-copy">
+            覆盖更新会重写正面/背面字段，并重建受管标签（zk16k / lm3k_core / gk35k），同时保留你在 Anki 中原本添加的自定义标签。
+          </p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn" id="conflictSkipBtn" type="button">跳过</button>
+          <div class="action-row">
+            <button class="btn" id="conflictNewBtn" type="button">仍新建卡片</button>
+            <button class="btn btn-primary" id="conflictOverwriteBtn" type="button">覆盖更新</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal modal-wide" id="batchConflictDialog">
+      <div class="modal-form">
+        <div class="modal-head">
+          <div>
+            <h2>批量入库存在重复</h2>
+            <p id="batchConflictMessage"></p>
+          </div>
+          <button class="icon-btn" id="batchConflictCloseBtn" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <ul class="conflict-list" id="batchConflictList"></ul>
+          <p class="micro-copy">
+            “覆盖所有重复项”会更新原有笔记并保留自定义标签；“仅先入库无冲突项”会先写入不重复的卡片，重复项留在队列中。
+          </p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn" id="batchConflictSkipBtn" type="button">跳过所有重复项</button>
+          <div class="action-row">
+            <button class="btn" id="batchConflictCleanBtn" type="button">仅先入库无冲突项</button>
+            <button class="btn btn-primary" id="batchConflictOverwriteBtn" type="button">覆盖所有重复项</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal" id="dupeDetailDialog">
+      <div class="modal-form">
+        <div class="modal-head">
+          <div>
+            <h2>Anki 原有卡片</h2>
+            <p id="dupeDetailSubtitle"></p>
+          </div>
+          <button class="icon-btn" id="dupeDetailCloseBtn" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="dupe-summary" id="dupeDetailBody"></div>
+        </div>
+        <div class="modal-actions">
+          <div></div>
+          <button class="btn btn-primary" id="dupeDetailDoneBtn" type="button">知道了</button>
+        </div>
+      </div>
+    </dialog>
+
+    <div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
